@@ -1,0 +1,94 @@
+//@version=5
+indicator("MES Pro V20: Quality Wick Scalper", overlay=true, max_lines_count=500)
+
+// === 1. INPUTS ===
+targetPoints = input.float(18.0, "Scalp Target (TP)") 
+stopPoints   = input.float(12.0, "Stop Loss (SL)")
+cooldownBars = input.int(4, "Signal Cooldown (Bars)") 
+wickSizePerc = input.float(50.0, "Min Wick Size %")
+volMult      = input.float(1.2, "Volume Surge Multiplier")
+tradeSession = input.session("0830-1530", "Trading Session (CST)")
+
+// === 2. FILTERS & SESSION ===
+isWeekday = dayofweek != dayofweek.saturday and dayofweek != dayofweek.sunday
+isInSession = not na(time("1", tradeSession, "America/Chicago")) and isWeekday and volume > 0
+
+ema200 = ta.ema(close, 200)
+avgVol = ta.sma(volume, 20)
+highVol = volume > (avgVol * volMult)
+
+// === 3. OPENING RANGE ===
+var float orLow = na, var float orHigh = na
+if hour(time, "America/Chicago") == 8 and minute(time, "America/Chicago") == 30 and isWeekday
+    orLow := low, orHigh := high
+
+// === 4. REVERSAL LOGIC ===
+totalSize = high - low
+lowerWick = math.min(open, close) - low
+upperWick = high - math.max(open, close)
+
+isSpring = lowerWick > (totalSize * (wickSizePerc / 100)) and close > low and highVol
+isUpthrust = upperWick > (totalSize * (wickSizePerc / 100)) and close < high and highVol
+
+// === 5. COOLDOWN & SIGNAL LOGIC ===
+var int lastTradeBar = 0
+canTrade = (bar_index - lastTradeBar) > cooldownBars
+
+longSignal  = canTrade and (ta.crossover(close, orHigh) or (low <= orLow and isSpring)) and isInSession
+shortSignal = canTrade and (ta.crossunder(close, orLow) or (high >= orHigh and isUpthrust)) and isInSession
+
+// === 6. PERFORMANCE & PL PLOTTER ===
+var float netProfit = 0.0
+var int winCount = 0, var int totalTrades = 0
+var int tradeDir = 0 
+var float tEntry = na, var float tTP = na, var float tSL = na
+
+// Logic for Entry
+if tradeDir == 0 and isInSession
+    if longSignal
+        tradeDir := 1, tEntry := close, tTP := close + targetPoints, tSL := close - stopPoints
+        totalTrades += 1, lastTradeBar := bar_index
+    else if shortSignal
+        tradeDir := -1, tEntry := close, tTP := close - targetPoints, tSL := close + stopPoints
+        totalTrades += 1, lastTradeBar := bar_index
+
+// Check Exit Conditions
+bool hitTP = false
+bool hitSL = false
+
+if tradeDir == 1
+    if high >= tTP
+        netProfit += targetPoints, winCount += 1, tradeDir := 0, hitTP := true
+    else if low <= tSL
+        netProfit -= stopPoints, tradeDir := 0, hitSL := true
+else if tradeDir == -1
+    if low <= tTP
+        netProfit += targetPoints, winCount += 1, tradeDir := 0, hitTP := true
+    else if high >= tSL
+        netProfit -= stopPoints, tradeDir := 0, hitSL := true
+
+// === 7. VISUALS ===
+// Plot active trade levels
+plot(tradeDir != 0 ? tTP : na, "Active TP", color=color.green, style=plot.style_linebr, linewidth=1)
+plot(tradeDir != 0 ? tSL : na, "Active SL", color=color.red, style=plot.style_linebr, linewidth=1)
+plot(tradeDir != 0 ? tEntry : na, "Entry Level", color=color.gray, style=plot.style_linebr, linewidth=1)
+
+// Plot TP/SL Hits
+plotshape(hitTP, "Target Hit", shape.labelup, location.belowbar, color.new(color.green, 0), text="TP REACHED", textcolor=color.white, size=size.small)
+plotshape(hitSL, "Stop Hit", shape.labeldown, location.abovebar, color.new(color.red, 0), text="SL HIT", textcolor=color.white, size=size.small)
+
+// Existing Visuals
+plot(ema200, "EMA 200", color=color.new(color.white, 70), linewidth=2)
+plot(orLow, "OR Low", color=color.new(color.blue, 40), style=plot.style_linebr)
+plot(orHigh, "OR High", color=color.new(color.orange, 40), style=plot.style_linebr)
+
+plotshape(longSignal, "Spring", shape.triangleup, location.belowbar, color.green, size=size.small, text="V20 BUY")
+plotshape(shortSignal, "Upthrust", shape.triangledown, location.abovebar, color.red, size=size.small, text="V20 SELL")
+
+// Dashboard
+winRate = totalTrades > 0 ? (winCount / totalTrades) * 100 : 0
+lText = "V20 QUALITY SCALP STATS\n----------" +         "\nTrades: " + str.tostring(totalTrades) +         "\nWin Rate: " + str.tostring(winRate, "#.##") + "%" +         "\nNet P/L: " + str.tostring(netProfit, "#.##") + " pts"
+
+var label perfLabel = na
+label.delete(perfLabel)
+perfLabel := label.new(bar_index + 5, close, lText, color=color.new(color.black, 20), textcolor=color.white, style=label.style_label_left)
